@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Piezoelectric Shoes – 3D Energy Model</title>
+<style>
+:root{color-scheme:dark;--bg1:#04060f;--bg2:#161c40;--ink:#eaf0ff;--panel:rgba(12,18,40,.9);--line:#33406e;--acc:#ff2d78;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{height:100%;margin:0}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink);background:linear-gradient(160deg,var(--bg1),var(--bg2));overflow:hidden;position:relative}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+.bar{position:absolute;top:8px;left:8px;right:8px;display:flex;flex-wrap:wrap;gap:6px 14px;pointer-events:none}
+.g{display:flex;gap:4px;padding:4px;border:1px solid var(--line);background:var(--panel);border-radius:999px;pointer-events:auto}
+.b{border:0;background:transparent;color:var(--ink);padding:7px 13px;border-radius:999px;font:inherit;font-weight:600;cursor:pointer}
+.b.on{background:var(--acc);color:#fff}
+.b:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+#info{position:absolute;left:8px;bottom:8px;max-width:min(560px,calc(100% - 16px));padding:10px 14px;border:1px solid var(--line);background:var(--panel);border-radius:14px}
+#info p{margin:0 0 6px}
+#leg{display:flex;flex-wrap:wrap;gap:3px 12px;margin:0 0 6px;font-size:13px}
+#leg i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px}
+.meter{height:8px;border-radius:5px;background:var(--line);overflow:hidden}
+#fill{height:100%;width:0;background:linear-gradient(90deg,#ffd000,#22c55e)}
+#st{font-size:13px;margin-top:5px;font-variant-numeric:tabular-nums}
+#hint{opacity:.7;font-size:12px}
+#lbs{position:absolute;inset:0;pointer-events:none;display:none}
+#ld{position:absolute;inset:0;width:100%;height:100%}
+.lb{position:absolute;box-sizing:border-box;width:176px;height:42px;padding:3px 8px;border:1px solid var(--line);border-left-width:5px;border-radius:8px;background:var(--panel);font-size:11px;line-height:1.25;overflow:hidden}
+.lb b{display:block;font-size:12.5px}
+.lb span{opacity:.8}
+.lb.big{width:236px;height:68px;padding:6px 10px}.lb.big b{font-size:15px}.lb.big span{font-size:12.5px}
+@media (max-width:700px){.lb{width:124px;height:24px;padding:2px 6px}.lb span{display:none}.lb b{font-size:11px}.lb.big{width:156px;height:36px;padding:4px 8px}.lb.big b{font-size:13px}}
+#circ{position:absolute;left:8px;right:8px;top:110px;bottom:150px;display:none;overflow:auto}
+#circ svg{width:100%;height:100%;min-width:640px}
+.fl{fill:none;stroke:var(--acc);stroke-width:3.5;stroke-dasharray:8 10;animation:fl var(--flow,1.1s) linear infinite}
+.paused .fl{animation-play-state:paused}
+@keyframes fl{to{stroke-dashoffset:-18}}
+@media (prefers-reduced-motion:reduce){.fl{animation-duration:3s}}
+</style></head><body>
+<canvas id="c"></canvas>
+<div class="bar">
+ <div class="g"><button class="b on" id="bWalk">Walk</button><button class="b" id="bRun">Run</button><button class="b" id="bPause">Pause</button><button class="b" id="bReset">Reset</button></div>
+ <div class="g"><button class="b on" id="vFull">Full body</button><button class="b" id="vIn">Inside the shoe</button><button class="b" id="vCirc">Circuit only</button></div>
+ <div class="g" id="footG" style="display:none"><button class="b" id="bFoot">Switch foot</button></div>
+</div>
+<div id="circ"></div>
+<div id="lbs"><svg id="ld"></svg></div>
+<div id="info"><p id="desc"></p><div id="leg"></div><div class="meter"><div id="fill"></div></div><div id="st"></div><div id="hint">Drag to rotate · scroll or pinch to zoom · energy figures are illustrative</div></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=s=>document.querySelector(s);
+const cv=$('#c');
+const R=new THREE.WebGLRenderer({canvas:cv,antialias:true,alpha:true});
+R.setPixelRatio(Math.min(devicePixelRatio||1,2));
+const S=new THREE.Scene();
+const cam=new THREE.PerspectiveCamera(40,1,.03,60);
+S.add(new THREE.HemisphereLight(0xffffff,0x7a8cb8,1.0));
+const d1=new THREE.DirectionalLight(0xffffff,.9);d1.position.set(3,5,4);S.add(d1);
+const d2=new THREE.DirectionalLight(0xffffff,.4);d2.position.set(-3,2,-4);S.add(d2);
+const grid=new THREE.GridHelper(16,32,0x6f86b8,0x6f86b8);grid.material.transparent=true;grid.material.opacity=.45;S.add(grid);
+
+const M=(c,o={})=>new THREE.MeshStandardMaterial(Object.assign({color:c,roughness:.55,metalness:.05},o));
+const body=[],upper=[];
+const bm=c=>new THREE.ShaderMaterial({uniforms:{col:{value:new THREE.Color(c)}},vertexShader:'varying vec3 N,V;void main(){vec4 mv=modelViewMatrix*vec4(position,1.);N=normalize(normalMatrix*normal);V=-mv.xyz;gl_Position=projectionMatrix*mv;}',fragmentShader:'uniform vec3 col;varying vec3 N,V;void main(){vec3 n=normalize(N),v=normalize(V);float f=pow(1.-max(dot(n,v),0.),2.2);float l=.3+.5*max(dot(n,normalize(vec3(.4,.8,.6))),0.);gl_FragColor=vec4(col*l+vec3(.55,.92,1.)*f*1.4,1.);}'});
+const um=c=>{const m=M(c,{transparent:true,roughness:.35});upper.push(m);return m};
+const mesh=(g,m,p,par)=>{const o=new THREE.Mesh(g,m);if(p)o.position.set(p[0],p[1],p[2]);if(par)par.add(o);return o};
+const grp=(par,p)=>{const g=new THREE.Group();if(p)g.position.set(p[0],p[1],p[2]);par.add(g);return g};
+const limb=(len,r0,r1,m,par)=>{const g=new THREE.CylinderGeometry(r0,r1,len,14);g.translate(0,-len/2,0);return mesh(g,m,null,par)};
+const Y=new THREE.Vector3(0,1,0),PA=new THREE.Vector3(),PB=new THREE.Vector3();
+
+/* ---------- person ---------- */
+const root=grp(S);
+const skin=bm(0x34437a),shirt=bm(0x2b3a8c),pants=bm(0x1a2250),jt=bm(0x3d4d8a);
+mesh(new THREE.CylinderGeometry(.15,.15,.16,20),pants,[0,0,0],root);
+const torso=grp(root,[0,.06,0]);
+mesh(new THREE.CylinderGeometry(.19,.15,.5,20),shirt,[0,.27,0],torso);
+mesh(new THREE.SphereGeometry(.115,20,16),skin,[0,.67,0],torso);
+mesh(new THREE.CylinderGeometry(.04,.05,.08,10),skin,[0,.55,0],torso);
+const arms=[0,1].map(i=>{const s=i?-1:1;const sh=grp(torso,[s*.24,.47,0]);mesh(new THREE.SphereGeometry(.055,12,10),jt,null,sh);
+ limb(.29,.045,.04,skin,sh);const el=grp(sh,[0,-.29,0]);limb(.27,.04,.032,skin,el);mesh(new THREE.SphereGeometry(.04,10,8),skin,[0,-.28,0],el);return{sh,el}});
+
+/* ---------- shoes ---------- */
+const FY=.137,ORANGE=0xff5a1f;
+class Flow{constructor(par,fn,n,size,dt,col){this.fn=fn;this.n=n;this.m=[];const g=new THREE.ConeGeometry(size*.55,size,10);
+ const mat=new THREE.MeshBasicMaterial({color:col||0xffe600,depthTest:dt,transparent:true});
+ for(let i=0;i<n;i++){const o=new THREE.Mesh(g,mat);o.renderOrder=dt?0:9;o.visible=false;par.add(o);this.m.push(o)}}
+ update(t,k,vis){for(let i=0;i<this.n;i++){const o=this.m[i];o.visible=vis&&k>.04;if(!o.visible)continue;
+  const u=(i/this.n+t)%1;this.fn(u,PA);this.fn(Math.min(u+.02,1),PB);PB.sub(PA);
+  if(PB.lengthSq()>1e-12){PB.normalize();o.quaternion.setFromUnitVectors(Y,PB)}
+  o.position.copy(PA);o.scale.setScalar(.5+.9*Math.min(1,k))}}}
+const sh=new THREE.Shape();
+sh.moveTo(0,-.09);sh.bezierCurveTo(.06,-.09,.062,-.02,.05,.03);sh.bezierCurveTo(.045,.07,.07,.12,.068,.18);sh.bezierCurveTo(.066,.24,.03,.27,0,.27);
+sh.bezierCurveTo(-.03,.27,-.066,.24,-.068,.18);sh.bezierCurveTo(-.07,.12,-.045,.07,-.05,.03);sh.bezierCurveTo(-.062,-.02,-.06,-.09,0,-.09);
+const solGeo=d=>{const g=new THREE.ExtrudeGeometry(sh,{depth:d,bevelEnabled:true,bevelSize:.005,bevelThickness:.005,bevelSegments:2,curveSegments:16});g.rotateX(Math.PI/2);return g};
+
+function makeLeg(x,upC,soC,acC){
+ const hip=grp(root,[x,0,0]);mesh(new THREE.SphereGeometry(.07,12,10),jt,null,hip);
+ limb(.45,.072,.058,pants,hip);const knee=grp(hip,[0,-.45,0]);mesh(new THREE.SphereGeometry(.058,12,10),jt,null,knee);
+ limb(.45,.055,.04,pants,knee);const foot=grp(knee,[0,-.45,0]);
+ /* sports shoe: midsole, outsole, mesh upper, toe box, heel counter, collar, tongue, laces, stripes */
+ const mm=um(soC),om=um(0x15171f);mm.userData.sole=1;om.userData.sole=1;
+ mesh(solGeo(.045),mm,[0,-.075,0],foot);
+ mesh(solGeo(.012),om,[0,-.12,0],foot).scale.set(.96,1,.97);
+ /* white midsole outline */
+ const op=sh.getPoints(40).map(p=>({x:p.x*1.075,z:(p.y-.09)*1.03+.09})),wm=new THREE.LineBasicMaterial({color:0xffffff});
+ [-.07,-.125].forEach(y=>foot.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(op.map(p=>new THREE.Vector3(p.x,y,p.z))),wm)));
+ for(let k=0;k<op.length;k+=20){const p=op[k];foot.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(p.x,-.07,p.z),new THREE.Vector3(p.x,-.125,p.z)]),wm))}
+ mesh(new THREE.SphereGeometry(1,28,18),um(upC),[0,-.028,.065],foot).scale.set(.056,.052,.165);
+ mesh(new THREE.SphereGeometry(1,16,12),um(acC),[0,-.055,.19],foot).scale.set(.058,.035,.075);
+ mesh(new THREE.SphereGeometry(1,16,12),um(acC),[0,-.03,-.04],foot).scale.set(.057,.055,.045);
+ mesh(new THREE.TorusGeometry(.05,.011,8,20).rotateX(Math.PI/2),um(0xf2f5ff),[0,.022,-.015],foot);
+ mesh(new THREE.BoxGeometry(.05,.07,.01),um(0xf2f5ff),[0,.005,.085],foot).rotation.x=-.5;
+ [.1,.125,.15].forEach(z=>{const q=Math.sqrt(1-Math.pow((z-.065)/.165,2)),y=-.028+.052*q+.002,sl=-.052*((z-.065)/.027225)/q;
+  mesh(new THREE.BoxGeometry(.05,.004,.008),um(0xffffff),[0,y,z],foot).rotation.x=-Math.atan(sl)});
+ [1,-1].forEach(s=>{mesh(new THREE.BoxGeometry(.003,.014,.1),um(0xffffff),[s*.056,-.03,.065],foot);
+  mesh(new THREE.BoxGeometry(.003,.008,.06),um(acC),[s*.056,-.05,.03],foot)});
+ const pts=[[0,-FY,-.085],[0,-FY,.26],[.05,-FY,.1],[-.05,-FY,.1]].map(a=>new THREE.Vector3(a[0],a[1],a[2]));
+ /* mechanism built into the sole */
+ const gold=[],hs=grp(foot,[0,-.118,-.03]);
+ for(let k=0;k<3;k++){const m=M(k%2?0xd9dde6:0xe0a010,{metalness:.5,roughness:.35});gold.push(m);mesh(new THREE.CylinderGeometry(.03,.03,.006,24),m,[0,.004+k*.0065,0],hs)}
+ const pvM=M(0xa855f7,{roughness:.4});mesh(new THREE.BoxGeometry(.09,.005,.1),pvM,[0,-.1,.155],foot);
+ mesh(new THREE.BoxGeometry(.05,.008,.07),M(0x1fae5c,{emissive:0x0f5a2b}),[-.02,-.1,.07],foot);
+ mesh(new THREE.BoxGeometry(.016,.006,.016),M(0x111111),[-.03,-.094,.06],foot);mesh(new THREE.BoxGeometry(.012,.006,.02),M(0x111111),[-.01,-.094,.085],foot);
+ mesh(new THREE.CylinderGeometry(.016,.016,.007,24),M(0xdde3ee,{metalness:.8,roughness:.3}),[.032,-.1,.03],foot);
+ const V=(a,b,c)=>new THREE.Vector3(a,b,c);
+ const cs=[new THREE.CatmullRomCurve3([V(0,-.097,-.02),V(-.03,-.097,.005),V(-.03,-.097,.035)]),
+  new THREE.CatmullRomCurve3([V(0,-.098,.13),V(-.02,-.098,.115),V(-.02,-.098,.105)]),
+  new THREE.CatmullRomCurve3([V(.005,-.097,.06),V(.02,-.097,.045),V(.03,-.097,.032)])];
+ cs.forEach(c=>mesh(new THREE.TubeGeometry(c,16,.0022,6),M(0xc77a2b,{metalness:.6}),null,foot));
+ const fl=cs.map(c=>new Flow(foot,(u,o)=>c.getPoint(u,o),4,.014,false));
+ const gf=[[-.03],[.155]].map(z=>new Flow(foot,(u,o)=>o.set(0,-FY+u*.032,z[0]),3,.013,false,ORANGE));
+ const ring=mesh(new THREE.RingGeometry(.05,.075,32).rotateX(-Math.PI/2),new THREE.MeshBasicMaterial({color:ORANGE,transparent:true,side:THREE.DoubleSide}),null,S);ring.visible=false;
+ const fills=[1,-1].map(s=>{mesh(new THREE.BoxGeometry(.004,.012,.052),um(0x0a0f1e),[s*.0585,-.035,-.035],foot);
+  const g=new THREE.BoxGeometry(.005,.008,.05);g.translate(0,0,.025);return mesh(g,new THREE.MeshBasicMaterial({color:0x2ee66b}),[s*.0595,-.035,-.06],foot)});
+ const L={hip,knee,foot,pts,gold,hs,pvM,fl,gf,ring,fills,h:0,t:0,st:false};
+ /* full-view arrows: ground contact -> belt pack */
+ const a=new THREE.Vector3(),b=new THREE.Vector3(),c=new THREE.Vector3();
+ L.prep=()=>{const sg=x>0?1:-1;foot.localToWorld(a.set(0,-FY,-.01));foot.localToWorld(c.set(0,-.1,-.02));foot.localToWorld(b.set(sg*.058,-.035,-.035))};
+ L.full=new Flow(S,(u,o)=>{const v=1-u;o.set(v*v*a.x+2*v*u*c.x+u*u*b.x,v*v*a.y+2*v*u*c.y+u*u*b.y,v*v*a.z+2*v*u*c.z+u*u*b.z)},3,.03,false);
+ return L}
+const legs=[makeLeg(.1,0xff1f7a,0xc6ff00,0xffffff),makeLeg(-.1,0x00cfff,0xff8a00,0xfff200)];
+
+/* ---------- camera ---------- */
+let th=1.15,ph=1.3,rad=4.4,radT=4.4,lim=[1.5,9];const tgt=new THREE.Vector3(0,.85,0),tgtT=new THREE.Vector3(0,.85,0);
+const ptrs=new Map();let pd=0;
+const pinch=()=>{const a=[...ptrs.values()];return a.length<2?0:Math.hypot(a[0][0]-a[1][0],a[0][1]-a[1][1])};
+const zoom=f=>{radT=Math.min(lim[1],Math.max(lim[0],radT*f))};
+cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);ptrs.set(e.pointerId,[e.clientX,e.clientY]);pd=pinch()});
+cv.addEventListener('pointermove',e=>{if(!ptrs.has(e.pointerId))return;const o=ptrs.get(e.pointerId);ptrs.set(e.pointerId,[e.clientX,e.clientY]);
+ if(ptrs.size===1){th-=(e.clientX-o[0])*.008;ph=Math.min(1.75,Math.max(.2,ph-(e.clientY-o[1])*.008))}
+ else if(ptrs.size===2){const d=pinch();if(pd&&d)zoom(pd/d);pd=d}});
+const up=e=>{ptrs.delete(e.pointerId);pd=0};cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
+cv.addEventListener('wheel',e=>{e.preventDefault();zoom(Math.exp(e.deltaY*.0015))},{passive:false});
+
+/* ---------- circuit diagram ---------- */
+const bl=[[30,70,'Heel piezo','PZT disc stack','#f59e0b'],[30,330,'Forefoot piezo','PVDF strip','#a855f7'],[230,70,'Bridge rectifier','4× Schottky diodes','#3b82f6'],[230,330,'Bridge rectifier','4× Schottky diodes','#3b82f6'],[430,200,'Buffer capacitor','10–100 µF or supercap','#06b6d4'],[600,200,'Harvester IC','LTC3588-type, 3.3 V out','#10b981'],[600,330,'Charge controller','CC/CV, 4.2 V cutoff','#ef4444'],[760,330,'Rechargeable cell','MS621 or LIR2032','#22c55e'],[760,200,'Load','Sensor, LED or BLE tag','#eab308']];
+const pa=['M170 105H230','M170 365H230','M370 105H400V225H430','M370 365H400V245H430','M570 235H600','M670 270V330','M740 365H760','M830 330V270'];
+const tx=[[200,97,'AC'],[200,357,'AC'],[408,160,'pulsed DC'],[678,305,'regulated 3.3 V'],[838,305,'stored energy']];
+$('#circ').innerHTML='<svg viewBox="0 0 920 480" preserveAspectRatio="xMidYMid meet" font-family="system-ui,sans-serif"><defs><marker id="ah" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0 0L8 4L0 8z" fill="#e8174f"/></marker></defs>'+
+ '<text x="30" y="36" font-size="17" font-weight="700" fill="var(--ink)">Circuit only: footstep to stored energy</text>'+
+ pa.map(d=>'<path d="'+d+'" fill="none" stroke="var(--line)" stroke-width="6"/><path class="fl" d="'+d+'" marker-end="url(#ah)"/>').join('')+
+ bl.map((b,i)=>'<rect x="'+b[0]+'" y="'+b[1]+'" width="140" height="70" rx="10" fill="var(--panel)" stroke="'+b[4]+'" stroke-width="2.5"/><text x="'+(b[0]+70)+'" y="'+(b[1]+30)+'" text-anchor="middle" font-size="14" font-weight="700" fill="var(--ink)">'+b[2]+'</text><text x="'+(b[0]+70)+'" y="'+(b[1]+50)+'" text-anchor="middle" font-size="11" fill="var(--ink)">'+b[3]+'</text>'+(i<2?'<path d="M'+(b[0]+14)+' '+(b[1]+58)+'q6 -12 12 0t12 0t12 0" fill="none" stroke="'+b[4]+'" stroke-width="2"/>':'')).join('')+
+ tx.map(t=>'<text x="'+t[0]+'" y="'+t[1]+'" font-size="11" fill="var(--ink)" '+(t[2]==='AC'?'text-anchor="middle"':'')+'>'+t[2]+'</text>').join('')+
+ '<text x="30" y="450" font-size="12" fill="var(--ink)">The harvester IC collects charge until about 4–5 V, then releases it to the cell in bursts. Never wire a piezo straight to a battery.</text></svg>';
+
+/* ---------- state & UI ---------- */
+const PM={walk:{A:.42,K:.9,w:5.6,lean:.05,arm:.35,elb:.3,bob:0,spd:1.4,es:3},run:{A:.78,K:1.5,w:8.8,lean:.28,arm:.8,elb:1.5,bob:.1,spd:3.6,es:5}};
+const cur=Object.assign({},PM.walk);
+let mode='walk',view='full',paused=false,phase=0,ft=0,steps=0,E=0,fi=1,last=performance.now(),tick=0,cycles=0,fullT=0;
+const DESC={full:'Each shoe carries its own cell in the sole. Yellow arrows rise from the ground contact into the sole, and the green strip on the heel shows the charge. The orange ring marks the ground impact.',
+ inside:'The shoe stays still while the ground slides beneath it. Each label’s colour matches the part it points to: orange arrows are ground force, yellow arrows are the harvested energy.',
+ circuit:'Energy path from the piezo discs to a rechargeable cell. The flow speeds up when running.'};
+const LEG={full:'<span><i style="background:#ff5a1f"></i>Ground impact</span><span><i style="background:#ffe600"></i>Energy flow</span><span><i style="background:#2ee66b"></i>Heel charge strip (in-sole cell)</span>',
+ inside:'',
+ circuit:''};
+const fixedFoot=i=>view==='inside'&&i===fi;
+const LB=[['Heel piezo stack (PZT)','Ceramic discs squeezed at heel strike, producing AC pulses','#e0a010',[0,-.1,-.03]],
+['Forefoot strip (PVDF)','Flexible polymer film that bends at toe-off, producing AC pulses','#a855f7',[0,-.1,.155]],
+['Rectifier + harvester board','Rectifier turns AC into DC; harvester IC regulates it for the cell','#1fae5c',[-.02,-.094,.07]],
+['Rechargeable cell','Stores the harvested energy','#dde3ee',[.032,-.097,.03]],
+['Copper wiring','Carries current between parts','#c77a2b',[-.03,-.097,.02]],
+['Ground force','Body weight pushing up through the sole into the piezo parts','#ff5a1f',[0,-.128,-.03]],
+['Harvested energy','Charge flowing to the cell','#ffe600',[.02,-.097,.045]],
+['Charge strip','Fills as the cell charges','#2ee66b',[.0595,-.035,-.035]],
+['Midsole','Cushion that holds the circuit','#ff8a00',[.045,-.085,.13]]];
+const lbs=$('#lbs'),ld=$('#ld'),NS='http://www.w3.org/2000/svg',PV=new THREE.Vector3();
+const LE=LB.map(l=>{const d=document.createElement('div');d.className='lb'+([0,1,2,5].includes(LB.indexOf(l))?' big':'');d.innerHTML='<b></b><span></span>';d.firstChild.textContent=l[0];d.lastChild.textContent=l[1];lbs.appendChild(d);
+ const ln=document.createElementNS(NS,'line'),dot=document.createElementNS(NS,'circle');ln.setAttribute('stroke-width','1.6');dot.setAttribute('r','4.5');dot.setAttribute('stroke','#fff');dot.setAttribute('stroke-width','1.5');ld.append(ln,dot);return{d,ln,dot}});
+function labels(){const on=view==='inside';lbs.style.display=on?'block':'none';if(!on)return;
+ const W=cv.clientWidth,H=cv.clientHeight,f=legs[fi].foot,sg=fi===0?1:-1;f.updateMatrixWorld(true);
+ const top=$('.bar').getBoundingClientRect().bottom+8,bot=$('#info').getBoundingClientRect().top-8,gap=6;
+ const it=LB.map((l,i)=>{PV.set(i===7?sg*l[3][0]:l[3][0],l[3][1],l[3][2]);f.localToWorld(PV);PV.project(cam);return{i,x:(PV.x*.5+.5)*W,y:(-PV.y*.5+.5)*H,vis:PV.z<1}});
+ it.sort((a,b)=>a.x-b.x);const half=Math.ceil(it.length/2);
+ [it.slice(0,half),it.slice(half)].forEach((col,ci)=>{col.sort((a,b)=>a.y-b.y);let y=top;
+  col.forEach(o=>{const d=LE[o.i].d;o.h=d.offsetHeight;o.w=d.offsetWidth;y=Math.max(y,o.y-o.h/2);o.ty=y;y+=o.h+gap});
+  let lim=bot;for(let k=col.length-1;k>=0;k--){col[k].ty=Math.min(col[k].ty,lim-col[k].h);lim=col[k].ty-gap}
+  col.forEach(o=>{const lx=ci?W-o.w-8:8,e=LE[o.i],c=o.i===8?(fi===0?'#c6ff00':'#ff8a00'):LB[o.i][2];
+   e.d.style.left=lx+'px';e.d.style.top=o.ty+'px';e.d.style.borderLeftColor=c;
+   e.ln.setAttribute('x1',ci?lx:lx+o.w);e.ln.setAttribute('y1',o.ty+o.h/2);e.ln.setAttribute('x2',o.x);e.ln.setAttribute('y2',o.y);e.ln.setAttribute('stroke',c);
+   e.dot.setAttribute('cx',o.x);e.dot.setAttribute('cy',o.y);e.dot.setAttribute('fill',c);
+   const v=o.vis?'visible':'hidden';e.ln.style.visibility=v;e.dot.style.visibility=v})})}
+function attach(){legs.forEach((L,i)=>{const f=fixedFoot(i);
+ if(f&&L.foot.parent!==S){S.add(L.foot);L.foot.position.set(0,FY,0);L.foot.rotation.set(0,0,0)}
+ else if(!f&&L.foot.parent===S){L.knee.add(L.foot);L.foot.position.set(0,-.45,0)}});root.visible=view!=='inside'}
+function setMode(m){mode=m;$('#bWalk').classList.toggle('on',m==='walk');$('#bRun').classList.toggle('on',m==='run');
+ document.documentElement.style.setProperty('--flow',m==='run'?'.55s':'1.1s')}
+function setView(v){view=v;['Full','In','Circ'].forEach((k,i)=>$('#v'+k).classList.toggle('on',['full','inside','circuit'][i]===v));
+ $('#circ').style.display=v==='circuit'?'block':'none';cv.style.visibility=v==='circuit'?'hidden':'visible';
+ $('#footG').style.display=v==='inside'?'flex':'none';
+ if(v==='inside'){lim=[.22,2.2];radT=.7;tgtT.set(0,.07,.08)}else{lim=[1.5,9];radT=4.4;tgtT.set(0,.85,0)}
+ $('#desc').textContent=DESC[v];$('#leg').innerHTML=LEG[v];attach()}
+$('#bWalk').onclick=()=>setMode('walk');$('#bRun').onclick=()=>setMode('run');
+$('#bPause').onclick=()=>{paused=!paused;$('#bPause').classList.toggle('on',paused);$('#circ').classList.toggle('paused',paused)};
+$('#vFull').onclick=()=>setView('full');$('#vIn').onclick=()=>setView('inside');$('#vCirc').onclick=()=>setView('circuit');
+$('#bFoot').onclick=()=>{fi=1-fi;attach()};
+$('#bReset').onclick=()=>{steps=0;E=0;cycles=0;fullT=0;phase=0;ft=0;grid.position.z=0;th=1.15;ph=1.3;paused=false;$('#bPause').classList.remove('on');$('#circ').classList.remove('paused');
+ Object.assign(cur,PM.walk);legs.forEach(L=>{L.h=L.t=0;L.st=false});fi=1;setMode('walk');setView('full');rad=radT};
+setView('full');setMode('walk');
+
+function resize(){const w=cv.clientWidth,h=cv.clientHeight;R.setSize(w,h,false);cam.aspect=w/h;cam.updateProjectionMatrix()}
+addEventListener('resize',resize);resize();
+
+const g=(s,c,w)=>Math.exp(-Math.pow((s-c)/w,2)),TAU=Math.PI*2;
+function frame(now){
+ const dt=Math.min(.05,(now-last)/1000);last=now;
+ if(!paused){const k=Math.min(1,dt*4);for(const key in cur)cur[key]+=(PM[mode][key]-cur[key])*k;
+  phase+=cur.w*dt;ft+=dt*1.1;grid.position.z-=cur.spd*dt;if(grid.position.z<-.5)grid.position.z+=.5}
+ const inside=view==='inside';
+ if(E>=450&&!fullT)fullT=now;if(fullT){E=Math.min(E,450);if(now-fullT>800){E=0;cycles++;fullT=0}}
+ legs.forEach((L,i)=>{const p=phase+i*Math.PI,sw=cur.A*Math.sin(p),fl=cur.K*Math.max(0,Math.cos(p))+.12;
+  L.hip.rotation.x=-sw;L.knee.rotation.x=fl;
+  if(!fixedFoot(i))L.foot.rotation.x=sw-fl+.5*Math.max(0,-Math.sin(p))-.25*Math.max(0,Math.sin(p));
+  const a=arms[i];a.sh.rotation.x=cur.arm*Math.sin(p);a.el.rotation.x=-cur.elb});
+ torso.rotation.x=cur.lean;torso.rotation.y=.12*cur.arm*Math.sin(phase);
+ root.position.y=0;root.updateMatrixWorld(true);
+ if(!inside){let mn=9;legs.forEach(L=>L.pts.forEach(v=>{PA.copy(v);L.foot.localToWorld(PA);mn=Math.min(mn,PA.y)}));
+  root.position.y=-mn+cur.bob*Math.pow(Math.sin(phase),2);root.updateMatrixWorld(true)}
+ legs.forEach((L,i)=>{const p=(((phase+i*Math.PI)%TAU)+TAU)%TAU,st=p>Math.PI/2&&p<1.5*Math.PI,s=(p-Math.PI/2)/Math.PI;
+  const a=st?g(s,.15,.13):0,b=st?g(s,.78,.16):0,k=Math.min(1,dt*18);
+  L.h+=(a-L.h)*k;L.t+=(b-L.t)*k;
+  if(!paused&&st&&!L.st){steps++;E+=PM[mode].es}L.st=st;
+  L.hs.scale.y=1-.4*L.h;L.gold.forEach(m=>m.emissive.setRGB(1,.4,0).multiplyScalar(.3+L.h*.7));
+  L.pvM.emissive.setRGB(.6,.2,1).multiplyScalar(.3+L.t*.7)});
+ legs.forEach((L,i)=>{const kk=Math.max(L.h,L.t);L.prep();L.fills.forEach(f=>f.scale.z=Math.max(.02,Math.min(1,E/450)));L.full.update(ft,kk,view==='full');
+  L.foot.localToWorld(PA.set(0,-FY,.08));L.ring.position.set(PA.x,.006,PA.z);L.ring.visible=view==='full'&&kk>.05;
+  L.ring.material.opacity=Math.min(1,kk);L.ring.scale.setScalar(.7+.8*kk);
+  const v=fixedFoot(i);L.fl[0].update(ft*1.3,L.h,v);L.fl[1].update(ft*1.3,L.t,v);L.fl[2].update(ft*1.3,kk,v);
+  L.gf[0].update(ft*1.6,L.h,v);L.gf[1].update(ft*1.6,L.t,v)});
+ upper.forEach(m=>{const t=inside?(m.userData.sole?.12:.05):1;m.opacity+=(t-m.opacity)*.12;m.depthWrite=m.opacity>.9});
+ tgt.lerp(tgtT,inside?.2:.1);rad+=(radT-rad)*.1;
+ cam.position.set(tgt.x+rad*Math.sin(ph)*Math.sin(th),tgt.y+rad*Math.cos(ph),tgt.z+rad*Math.sin(ph)*Math.cos(th));cam.lookAt(tgt);cam.updateMatrixWorld();labels();
+ if(view!=='circuit')R.render(S,cam);
+ if(now-tick>120){tick=now;$('#fill').style.width=Math.min(100,E/4.5)+'%';
+  $('#st').textContent='Steps: '+steps+'   Stored: '+Math.min(E,450)+' mJ   Demo supercap: '+Math.min(100,Math.round(E/4.5))+'% full (~450 mJ)'+(fullT?'   FULL: discharging to the load…':'')+'   Full cycles: '+cycles}
+ requestAnimationFrame(frame)}
+requestAnimationFrame(frame);
+</script></body></html>
